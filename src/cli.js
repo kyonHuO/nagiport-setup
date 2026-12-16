@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { backupFileName, resolveConfigPath } from './paths.js';
 import {
   backupConfig,
@@ -17,20 +18,46 @@ import {
   fetchModels,
   FALLBACK_MODELS,
 } from './models.js';
+import { describeTarget, setupClient, successInstructions } from './clients.js';
 import { checkConnection } from './check.js';
-import { promptHidden, PromptAbortedError } from './prompt.js';
+import { promptHidden, promptLine, PromptAbortedError } from './prompt.js';
 
 const SCHEMA_URL = 'https://opencode.ai/config.json';
+
+const VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+export const CLIENTS = [
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'crush', label: 'Crush' },
+  { id: 'continue', label: 'Continue (VS Code / JetBrains)' },
+  { id: 'goose', label: 'Goose' },
+  { id: 'zed', label: 'Zed' },
+  { id: 'aider', label: 'Aider' },
+];
+const CLIENT_IDS = CLIENTS.map((c) => c.id);
 
 function printUsage(out) {
   out.write(
     [
-      'nagiport-setup — Nagiport API を OpenCode で使えるようにするセットアップツール',
+      'nagiport-setup — Nagiport API を各種クライアントで使えるようにするセットアップツール',
       '',
       '使い方:',
-      '  npx nagiport-setup        対話形式で設定します',
+      '  npx nagiport-setup [--client <クライアント>]',
+      '',
+      '  対話形式で設定します。--client を省略すると、端末では登録先を',
+      '  選べます（非対話環境では OpenCode が既定です）。',
+      '',
+      'クライアント:',
+      ...CLIENTS.map((c) => `  ${c.id.padEnd(10)} ${c.label}`),
       '',
       'オプション:',
+      '  --client <id>    登録先クライアント（上記 id のいずれか）',
       '  -h, --help       この使い方を表示',
       '  -v, --version    バージョンを表示',
       '',
@@ -38,7 +65,7 @@ function printUsage(out) {
       '  NAGIPORT_API_KEY  指定するとキー入力を省略します（自動化用）',
       '',
       '行うこと:',
-      '  OpenCode のグローバル設定に Nagiport プロバイダを追加/更新します。',
+      '  選択したクライアントの設定に Nagiport を追加/更新します。',
       '  既存の設定は変更しません。書き込み前にバックアップを作成します。',
       '  API キーの送信先は api.nagiport.com のみです。',
       '',
@@ -91,20 +118,80 @@ function printCheckFailure(out, result) {
   }
 }
 
-export async function main(argv = [], io = {}) {
-  const out = io.out ?? process.stdout;
-  const errOut = io.err ?? process.stderr;
-  const env = io.env ?? process.env;
-
-  if (argv.includes('-h') || argv.includes('--help')) {
-    printUsage(out);
-    return 0;
+function parseArgs(argv) {
+  const args = { help: false, version: false, client: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '-h' || a === '--help') args.help = true;
+    else if (a === '-v' || a === '--version') args.version = true;
+    else if (a === '--client') {
+      args.client = i + 1 < argv.length ? argv[++i] : '';
+    } else if (a.startsWith('--client=')) {
+      args.client = a.slice('--client='.length);
+    }
+    // Unknown arguments are ignored, as before.
   }
-  if (argv.includes('-v') || argv.includes('--version')) {
-    out.write('nagiport-setup 0.1.0\n');
-    return 0;
-  }
+  return args;
+}
 
+// Ask which client to register into. Only used interactively (TTY);
+// non-interactive runs default to OpenCode unless --client was given.
+async function chooseClient(io, out) {
+  const promptIO = io.promptIO ?? {};
+  const input = promptIO.input ?? process.stdin;
+  if (!input.isTTY) return 'opencode';
+  out.write('登録先のクライアントを選んでください:\n');
+  CLIENTS.forEach((c, i) => {
+    out.write(`  ${i + 1}) ${c.label}${i === 0 ? '（既定）' : ''}\n`);
+  });
+  const answer = await promptLine('番号を入力してください [1]: ', promptIO);
+  if (answer === '') return 'opencode';
+  const byNumber = CLIENTS[Number.parseInt(answer, 10) - 1];
+  if (byNumber && String(Number.parseInt(answer, 10)) === answer) return byNumber.id;
+  const byId = CLIENTS.find((c) => c.id === answer.toLowerCase());
+  if (byId) return byId.id;
+  return null;
+}
+
+// Acquire the API key: NAGIPORT_API_KEY env wins, else hidden prompt.
+// Returns { apiKey } or { exitCode }.
+async function acquireKey(io, env, errOut) {
+  let apiKey = typeof env.NAGIPORT_API_KEY === 'string' ? env.NAGIPORT_API_KEY.trim() : '';
+  if (!apiKey) {
+    try {
+      apiKey = await promptHidden('Nagiport API キーを入力してください（入力は表示されません）: ', io.promptIO ?? {});
+    } catch (e) {
+      if (e instanceof PromptAbortedError) {
+        errOut.write('中止しました。設定ファイルは変更していません。\n');
+        return { exitCode: 130 };
+      }
+      throw e;
+    }
+  }
+  if (!apiKey) {
+    errOut.write('エラー: API キーが空です。設定ファイルは変更していません。\n');
+    return { exitCode: 1 };
+  }
+  return { apiKey };
+}
+
+async function fetchModelList(apiKey, base) {
+  const fetched = await fetchModels(apiKey, { base });
+  if (fetched.ok) return { models: fetched.models, source: 'live' };
+  return { models: FALLBACK_MODELS, source: 'fallback' };
+}
+
+async function runConnectionCheck(out, apiKey, base) {
+  out.write('\n接続を確認しています...\n');
+  const result = await checkConnection(apiKey, { base });
+  if (!result.ok) {
+    printCheckFailure(out, result);
+    return 1;
+  }
+  return 0;
+}
+
+async function runOpenCode(io, out, errOut, env) {
   const configPath = resolveConfigPath({ env });
   const base = baseUrl(env);
 
@@ -128,35 +215,12 @@ export async function main(argv = [], io = {}) {
     out.write('既存の Nagiport 設定が見つかりました。API キーとモデル一覧を更新します。\n\n');
   }
 
-  // --- API key (hidden input; never echoed or logged) ---
-  let apiKey = typeof env.NAGIPORT_API_KEY === 'string' ? env.NAGIPORT_API_KEY.trim() : '';
-  if (!apiKey) {
-    try {
-      apiKey = await promptHidden('Nagiport API キーを入力してください（入力は表示されません）: ', io.promptIO ?? {});
-    } catch (e) {
-      if (e instanceof PromptAbortedError) {
-        errOut.write('中止しました。設定ファイルは変更していません。\n');
-        return 130;
-      }
-      throw e;
-    }
-  }
-  if (!apiKey) {
-    errOut.write('エラー: API キーが空です。設定ファイルは変更していません。\n');
-    return 1;
-  }
+  const key = await acquireKey(io, env, errOut);
+  if (!key.apiKey) return key.exitCode;
 
-  // --- Model list: live from the gateway when possible ---
-  let models = FALLBACK_MODELS;
-  let modelSource = 'fallback';
-  const fetched = await fetchModels(apiKey, { base });
-  if (fetched.ok) {
-    models = fetched.models;
-    modelSource = 'live';
-  }
+  const { models, source } = await fetchModelList(key.apiKey, base);
 
-  // --- Merge + backup + write ---
-  const definition = buildProviderDefinition({ apiKey, models });
+  const definition = buildProviderDefinition({ apiKey: key.apiKey, models });
   let merged = mergeProvider(existing.config, definition);
   if (!existing.exists && !('$schema' in merged)) {
     merged = { $schema: SCHEMA_URL, ...merged };
@@ -167,22 +231,100 @@ export async function main(argv = [], io = {}) {
     out.write(`バックアップを作成しました: ${backupPath}\n`);
   }
   writeConfig(configPath, merged, { existingMode: existing.mode });
-  out.write(`設定を書き込みました（モデル ${models.length} 件${modelSource === 'live' ? '、ゲートウェイから取得' : '、内蔵リストを使用'}）。\n`);
+  out.write(`設定を書き込みました（モデル ${models.length} 件${source === 'live' ? '、ゲートウェイから取得' : '、内蔵リストを使用'}）。\n`);
 
-  // --- Connectivity check ---
-  out.write('\n接続を確認しています...\n');
-  const result = await checkConnection(apiKey, { base });
-  if (result.ok) {
-    out.write('\n接続OK：無料モデル Qwen4 が使えます。\n\n');
-    out.write('実行例:\n');
-    out.write(`  opencode run -m ${PROVIDER_ID}/${FREE_MODEL_ID} "Hello"\n\n`);
-    out.write(`有料モデルも同じ設定で使えます。モデル一覧は OpenCode の /models で確認できます。\n`);
-    if (base !== DEFAULT_BASE_URL) {
-      out.write(`（注意: 接続先が開発用オーバーライドになっています: ${base}）\n`);
+  const checkCode = await runConnectionCheck(out, key.apiKey, base);
+  if (checkCode !== 0) return checkCode;
+
+  out.write('\n接続OK：無料モデル Qwen4 が使えます。\n\n');
+  out.write('実行例:\n');
+  out.write(`  opencode run -m ${PROVIDER_ID}/${FREE_MODEL_ID} "Hello"\n\n`);
+  out.write(`有料モデルも同じ設定で使えます。モデル一覧は OpenCode の /models で確認できます。\n`);
+  if (base !== DEFAULT_BASE_URL) {
+    out.write(`（注意: 接続先が開発用オーバーライドになっています: ${base}）\n`);
+  }
+  return 0;
+}
+
+async function runGenericClient(clientId, io, out, errOut, env) {
+  const client = CLIENTS.find((c) => c.id === clientId);
+  const base = baseUrl(env);
+  const target = describeTarget(clientId, { env });
+
+  out.write('Nagiport セットアップ\n');
+  out.write(`登録先: ${client.label}\n`);
+  out.write(`設定先: ${target}\n`);
+  out.write(`接続先: ${base}\n\n`);
+
+  const key = await acquireKey(io, env, errOut);
+  if (!key.apiKey) return key.exitCode;
+
+  const { models, source } = await fetchModelList(key.apiKey, base);
+
+  let result;
+  try {
+    result = setupClient(clientId, { apiKey: key.apiKey, models, base, env });
+  } catch (e) {
+    if (e instanceof ConfigParseError) {
+      errOut.write(`エラー: ${e.message}\nファイルは変更していません。内容を修正してから再実行してください。\n`);
+      return 1;
     }
+    throw e;
+  }
+
+  if (result.updating) {
+    out.write('既存の Nagiport 設定を更新しました。\n');
+  }
+  for (const f of result.files) {
+    if (f.backup) out.write(`バックアップを作成しました: ${f.backup}\n`);
+  }
+  out.write(`設定を書き込みました（モデル ${models.length} 件${source === 'live' ? '、ゲートウェイから取得' : '、内蔵リストを使用'}）。\n`);
+
+  const checkCode = await runConnectionCheck(out, key.apiKey, base);
+  if (checkCode !== 0) return checkCode;
+
+  out.write('\n接続OK：無料モデル Qwen4 が使えます。\n\n');
+  for (const line of successInstructions(clientId)) {
+    out.write(`${line}\n`);
+  }
+  if (base !== DEFAULT_BASE_URL) {
+    out.write(`（注意: 接続先が開発用オーバーライドになっています: ${base}）\n`);
+  }
+  return 0;
+}
+
+export async function main(argv = [], io = {}) {
+  const out = io.out ?? process.stdout;
+  const errOut = io.err ?? process.stderr;
+  const env = io.env ?? process.env;
+
+  const args = parseArgs(argv);
+  if (args.help) {
+    printUsage(out);
+    return 0;
+  }
+  if (args.version) {
+    out.write(`nagiport-setup ${VERSION}\n`);
     return 0;
   }
 
-  printCheckFailure(out, result);
-  return 1;
+  let clientId = args.client;
+  if (clientId != null && !CLIENT_IDS.includes(clientId)) {
+    errOut.write(
+      `エラー: 未知のクライアント "${clientId}" です。指定できるのは ${CLIENT_IDS.join(', ')} です。\n`,
+    );
+    return 1;
+  }
+  if (clientId == null) {
+    clientId = await chooseClient(io, out);
+    if (clientId == null) {
+      errOut.write('エラー: クライアントの選択が解釈できませんでした。--client で指定して再実行してください。\n');
+      return 1;
+    }
+  }
+
+  if (clientId === 'opencode') {
+    return runOpenCode(io, out, errOut, env);
+  }
+  return runGenericClient(clientId, io, out, errOut, env);
 }

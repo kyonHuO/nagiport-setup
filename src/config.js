@@ -120,3 +120,28 @@ export function backupConfig(configPath, backupName) {
   fs.copyFileSync(configPath, dest);
   return dest;
 }
+
+// Read a text file (for formats that are edited as text, e.g. YAML).
+// Returns { exists, text, mode }.
+export function loadTextFile(filePath) {
+  if (!fs.existsSync(filePath)) {
+    return { exists: false, text: '', mode: null };
+  }
+  const text = fs.readFileSync(filePath, 'utf8');
+  const mode = fs.statSync(filePath).mode & 0o777;
+  return { exists: true, text, mode };
+}
+
+// Write a text file with the same permission policy as writeConfig:
+// an existing file keeps its mode, a new file gets 0600.
+export function writeTextFile(filePath, text, { existingMode = null } = {}) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, text, 'utf8');
+  const mode = existingMode ?? 0o600;
+  try {
+    fs.chmodSync(filePath, mode);
+  } catch {
+    // chmod is not meaningful on every platform (e.g. Windows); ignore.
+  }
+  return mode;
+}

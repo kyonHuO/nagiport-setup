@@ -8,6 +8,38 @@ export class PromptAbortedError extends Error {
   }
 }
 
+// Prompt for one line of non-secret input (e.g. a menu choice).
+// Resolves with the trimmed line; on EOF resolves with what was read.
+export function promptLine(question, { input = process.stdin, output = process.stdout } = {}) {
+  return new Promise((resolve, reject) => {
+    output.write(question);
+    let buf = '';
+    let settled = false;
+    const cleanup = () => {
+      input.removeListener('data', onData);
+      input.removeListener('end', onEnd);
+      if (typeof input.pause === 'function') input.pause();
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const onData = (chunk) => {
+      buf += chunk;
+      const idx = buf.search(/\r?\n/);
+      if (idx >= 0) finish(buf.slice(0, idx).trim());
+    };
+    const onEnd = () => finish(buf.trim());
+    input.setEncoding('utf8');
+    input.on('data', onData);
+    input.on('end', onEnd);
+    input.on('error', reject);
+    if (typeof input.resume === 'function') input.resume();
+  });
+}
+
 export function promptHidden(question, { input = process.stdin, output = process.stdout } = {}) {
   if (!input.isTTY) {
     // Non-interactive stdin (pipe / redirect): read a single line.

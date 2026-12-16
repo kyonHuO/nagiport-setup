@@ -11,24 +11,38 @@ import path from 'node:path';
 //
 // This is a pure function of (platform, env, homedir) so the per-OS
 // behaviour can be unit-tested without touching the real filesystem.
-export function resolveConfigPath({
+export function pathImpl(platform) {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+// The per-user config home shared by several tools:
+// XDG_CONFIG_HOME when set, else ~/.config (also on Windows, where
+// OpenCode / Crush / Zed follow the same layout under %USERPROFILE%).
+export function configHome({
   platform = process.platform,
   env = process.env,
   homedir = os.homedir(),
 } = {}) {
-  const impl = platform === 'win32' ? path.win32 : path.posix;
+  const impl = pathImpl(platform);
   const xdg = env.XDG_CONFIG_HOME;
-  const configBase =
-    typeof xdg === 'string' && xdg.trim() !== '' ? xdg : impl.join(homedir, '.config');
-  return impl.join(configBase, 'opencode', 'opencode.json');
+  return typeof xdg === 'string' && xdg.trim() !== '' ? xdg : impl.join(homedir, '.config');
 }
 
-// Backup file name placed next to the config file,
+export function resolveConfigPath(opts = {}) {
+  const impl = pathImpl(opts.platform ?? process.platform);
+  return impl.join(configHome(opts), 'opencode', 'opencode.json');
+}
+
+// Backup file name placed next to a config file,
 // e.g. "opencode.json.before-nagiport-202612121030".
-export function backupFileName(date = new Date()) {
+export function backupNameFor(fileName, date = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
   const stamp =
     `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}` +
     `${p(date.getHours())}${p(date.getMinutes())}`;
-  return `opencode.json.before-nagiport-${stamp}`;
+  return `${fileName}.before-nagiport-${stamp}`;
+}
+
+export function backupFileName(date = new Date()) {
+  return backupNameFor('opencode.json', date);
 }

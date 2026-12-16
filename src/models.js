@@ -20,7 +20,7 @@ export function baseUrl(env = process.env) {
 
 // Static fallback list: the model IDs that exist on the gateway.
 // Used when /v1/models cannot be fetched (offline, older gateway, ...).
-// Mirrors the live gateway lineup as of 2026-12-16 (8 models).
+// Mirrors the live gateway lineup as of 2026-12-16 (10 models).
 export const FALLBACK_MODELS = [
   { id: 'deepseek-v4.1-flash-fast', name: 'DeepSeek V4.1 Flash Fast' },
   { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' },
@@ -28,6 +28,8 @@ export const FALLBACK_MODELS = [
   { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro' },
   { id: 'qwen3.8-27b-abliterated', name: 'Qwen3.8 27B Abliterated' },
   { id: 'glm-5.3-flash-abliterated', name: 'GLM 5.3 Flash Abliterated' },
+  { id: 'minimax-m3.1-flash', name: 'MiniMax M3.1 Flash' },
+  { id: 'glm-5.3-flash-uncensored', name: 'GLM 5.3 Flash Uncensored' },
   { id: 'qwen4-35b-a3b-uncensored', name: 'Qwen4 35B-A3B Uncensored' },
   { id: 'qwen4-35b-a3b-uncensored-free', name: 'Qwen4 35B-A3B Uncensored (Free)' },
 ];
@@ -55,6 +57,8 @@ export const MODEL_LIMITS = {
   'kimi-k3.1-pro': { context: 1_048_576, output: 65_536 },
   'qwen3.8-27b-abliterated': { context: 524_288, output: 65_536 },
   'glm-5.3-flash-abliterated': { context: 1_048_576, output: 131_072 },
+  'minimax-m3.1-flash': { context: 1_048_576, output: 65_536 },
+  'glm-5.3-flash-uncensored': { context: 262_144, output: 65_536 },
   'qwen4-35b-a3b-uncensored': { context: 524_288, output: 65_536 },
   'qwen4-35b-a3b-uncensored-free': { context: 262_144, output: 65_536 },
 };
