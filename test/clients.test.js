@@ -8,14 +8,20 @@ import {
   buildContinueEntries,
   buildCrushProvider,
   buildGooseProvider,
+  buildHermesProviderLines,
   buildZedProvider,
+  hermesConfigPath,
+  hermesEnvPath,
   mergeAiderConf,
   mergeContinueYaml,
+  mergeHermesEnv,
+  mergeHermesYaml,
   mergeSecretsYaml,
   setupAider,
   setupContinue,
   setupCrush,
   setupGoose,
+  setupHermes,
   setupZed,
 } from '../src/clients.js';
 import { FALLBACK_MODELS } from '../src/models.js';
@@ -249,5 +255,117 @@ test('aider setup writes conf and metadata in the home directory', () => {
   assert.ok(conf.includes(`openai-api-key: "${KEY}"`));
   const meta = JSON.parse(fs.readFileSync(path.join(home, '.aider.model.metadata.json'), 'utf8'));
   assert.equal(Object.keys(meta).length, 10);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// -------------------------------------------------------------- Hermes
+
+test('hermes paths honour HERMES_HOME, platform defaults and LOCALAPPDATA', () => {
+  assert.equal(
+    hermesConfigPath({ env: { HERMES_HOME: '/custom/hermes' }, homedir: '/home/x', platform: 'linux' }),
+    '/custom/hermes/config.yaml',
+  );
+  assert.equal(
+    hermesEnvPath({ env: {}, homedir: '/home/x', platform: 'linux' }),
+    '/home/x/.hermes/.env',
+  );
+  assert.equal(
+    hermesConfigPath({ env: { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' }, homedir: 'C:\\Users\\x', platform: 'win32' }),
+    'C:\\Users\\x\\AppData\\Local\\hermes\\config.yaml',
+  );
+});
+
+test('hermes provider lines carry api, key_env, transport and 10 models with limits', () => {
+  const text = buildHermesProviderLines(args).join('\n');
+  assert.ok(text.includes('nagiport:'));
+  assert.ok(text.includes(`api: ${BASE}`));
+  assert.ok(text.includes('key_env: NAGIPORT_API_KEY'));
+  assert.ok(text.includes('transport: chat_completions'));
+  assert.ok(text.includes('default_model: qwen4-35b-a3b-uncensored-free'));
+  assert.equal(text.split('context_length:').length - 1, 10);
+  assert.ok(text.includes('context_length: 262144'));
+  // The key itself must never land in config.yaml material.
+  assert.ok(!text.includes(KEY));
+});
+
+test('hermes merge: fresh file points model at the provider and registers it', () => {
+  const merged = mergeHermesYaml('', args);
+  assert.ok(merged.includes('model:\n  provider: custom:nagiport\n  default: qwen4-35b-a3b-uncensored-free'));
+  assert.ok(merged.includes('providers:\n  nagiport:'));
+  assert.equal(merged.split(`api: ${BASE}`).length - 1, 1);
+});
+
+test('hermes merge: preserves other providers and sections, replaces ours, idempotent', () => {
+  const existing = [
+    'model:',
+    '  provider: openrouter',
+    '  default: some/model',
+    '  context_length: 128000',
+    'providers:',
+    '  local:',
+    '    api: http://localhost:8080/v1',
+    '  nagiport:',
+    `    api: ${BASE}`,
+    '    key_env: OLD_KEY',
+    'agent:',
+    '  reasoning_effort: medium',
+    '',
+  ].join('\n');
+  const merged = mergeHermesYaml(existing, args);
+  assert.ok(merged.includes('api: http://localhost:8080/v1'), 'foreign provider kept');
+  assert.ok(merged.includes('agent:\n  reasoning_effort: medium'), 'later section kept');
+  assert.ok(merged.includes('context_length: 128000'), 'other model keys kept');
+  assert.ok(merged.includes('provider: custom:nagiport'), 'model pointed at nagiport');
+  assert.ok(merged.includes('default: qwen4-35b-a3b-uncensored-free'), 'default model updated');
+  assert.ok(!merged.includes('OLD_KEY'), 'stale entry replaced');
+  assert.equal(merged.split(`api: ${BASE}`).length - 1, 1);
+  const twice = mergeHermesYaml(merged, args);
+  assert.equal(twice.split(`api: ${BASE}`).length - 1, 1);
+  assert.equal(twice.split('provider: custom:nagiport').length - 1, 1);
+});
+
+test('hermes merge: model: alias key inside the model section is updated in place', () => {
+  const merged = mergeHermesYaml('model:\n  model: old-model\n', args);
+  assert.ok(merged.includes('model: old-model') === false);
+  assert.ok(merged.includes('  model: qwen4-35b-a3b-uncensored-free'));
+  assert.ok(merged.includes('  provider: custom:nagiport'));
+  assert.ok(!merged.includes('  default:'), 'no duplicate default key added');
+});
+
+test('hermes merge: one-line flow sections are refused, not corrupted', () => {
+  assert.throws(() => mergeHermesYaml('model: {provider: custom}\n', args), /自動編集できません/);
+  assert.throws(() => mergeHermesYaml('providers: [{name: a}]\n', args), /自動編集できません/);
+});
+
+test('hermes env merge creates, preserves and replaces in dotenv format', () => {
+  const created = mergeHermesEnv('', KEY);
+  assert.ok(created.includes(`NAGIPORT_API_KEY=${KEY}`));
+  const preserved = mergeHermesEnv('# secrets\nOPENROUTER_API_KEY=sk-or\n', KEY);
+  assert.ok(preserved.includes('# secrets'));
+  assert.ok(preserved.includes('OPENROUTER_API_KEY=sk-or'));
+  assert.ok(preserved.includes(`NAGIPORT_API_KEY=${KEY}`));
+  const replaced = mergeHermesEnv(preserved, 'ngp_new_key');
+  assert.ok(replaced.includes('NAGIPORT_API_KEY=ngp_new_key'));
+  assert.ok(!replaced.includes(KEY));
+  assert.equal(replaced.match(/^NAGIPORT_API_KEY=/gm).length, 1);
+});
+
+test('hermes setup writes config.yaml and .env, key only in .env', () => {
+  const home = tmpHome();
+  const o = { ...args, env: {}, homedir: home, platform: 'linux' };
+  const result = setupHermes(o);
+  const configFile = path.join(home, '.hermes', 'config.yaml');
+  const envFile = path.join(home, '.hermes', '.env');
+  assert.deepEqual(result.files.map((f) => f.path), [configFile, envFile]);
+  assert.equal(result.updating, false);
+  const config = fs.readFileSync(configFile, 'utf8');
+  assert.ok(config.includes('key_env: NAGIPORT_API_KEY'));
+  assert.ok(!config.includes(KEY), 'config.yaml must not contain the key');
+  assert.ok(fs.readFileSync(envFile, 'utf8').includes(`NAGIPORT_API_KEY=${KEY}`));
+  assert.equal(fs.statSync(envFile).mode & 0o777, 0o600);
+  const second = setupHermes({ ...o, apiKey: 'ngp_new_key' });
+  assert.equal(second.updating, true);
+  assert.ok(second.files.every((f) => f.backup && fs.existsSync(f.backup)));
+  assert.ok(fs.readFileSync(envFile, 'utf8').includes('NAGIPORT_API_KEY=ngp_new_key'));
   fs.rmSync(home, { recursive: true, force: true });
 });

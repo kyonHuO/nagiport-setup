@@ -29,6 +29,16 @@
 //            openai-api-key / model / weak-model (models are named
 //            "openai/<id>"), plus ~/.aider.model.metadata.json with
 //            per-model token limits so Aider knows the real windows.
+//   Hermes   $HERMES_HOME/config.yaml (default ~/.hermes, Windows:
+//            %LOCALAPPDATA%\hermes) — a named custom provider under
+//            the top-level `providers:` dict (api, key_env,
+//            transport: chat_completions, default_model, per-model
+//            context_length), and `model:` pointed at it
+//            (provider: custom:nagiport). Secrets never go into
+//            config.yaml: the key lives in $HERMES_HOME/.env and the
+//            provider entry references it by name via key_env
+//            (Hermes's documented split: config.yaml for settings,
+//            .env for secrets).
 //
 // Clients deliberately NOT supported (verified 2026-12-16):
 //   Codex CLI — custom providers now speak only the OpenAI Responses
@@ -470,6 +480,248 @@ export function setupAider({ apiKey, models, base, ...opts }) {
   };
 }
 
+// --------------------------------------------------------------- Hermes
+
+export const HERMES_API_KEY_ENV = 'NAGIPORT_API_KEY';
+
+export function hermesHome(opts = {}) {
+  const c = ctx(opts);
+  const override = c.env.HERMES_HOME;
+  if (typeof override === 'string' && override.trim() !== '') return override;
+  if (c.platform === 'win32') {
+    const localAppData =
+      typeof c.env.LOCALAPPDATA === 'string' && c.env.LOCALAPPDATA.trim() !== ''
+        ? c.env.LOCALAPPDATA
+        : c.impl.join(c.homedir, 'AppData', 'Local');
+    return c.impl.join(localAppData, 'hermes');
+  }
+  return c.impl.join(c.homedir, '.hermes');
+}
+
+export function hermesConfigPath(opts = {}) {
+  const c = ctx(opts);
+  return c.impl.join(hermesHome(c), 'config.yaml');
+}
+
+export function hermesEnvPath(opts = {}) {
+  const c = ctx(opts);
+  return c.impl.join(hermesHome(c), '.env');
+}
+
+// The named-provider entry under `providers:`, at the given indent.
+// The key is referenced by environment-variable name (key_env); the
+// key itself is written to Hermes's .env, never into config.yaml.
+export function buildHermesProviderLines({ models, base }, indent = 2) {
+  const pad = ' '.repeat(indent);
+  const sub = ' '.repeat(indent + 2);
+  const lines = [
+    `${pad}${PROVIDER_ID}:`,
+    `${sub}api: ${base}`,
+    `${sub}key_env: ${HERMES_API_KEY_ENV}`,
+    `${sub}transport: chat_completions`,
+    `${sub}default_model: ${FREE_MODEL_ID}`,
+    `${sub}models:`,
+  ];
+  for (const m of models) {
+    const limit = limitFor(m.id);
+    if (limit) {
+      lines.push(`${sub}  ${m.id}:`);
+      lines.push(`${sub}    context_length: ${limit.context}`);
+    } else {
+      lines.push(`${sub}  ${m.id}: {}`);
+    }
+  }
+  return lines;
+}
+
+// The two `model:` keys that point Hermes at the named provider, with
+// the free model as the default (what the `hermes model` wizard writes
+// when a custom endpoint is chosen).
+export function buildHermesModelLines(indent = 2) {
+  const pad = ' '.repeat(indent);
+  return [`${pad}provider: custom:${PROVIDER_ID}`, `${pad}default: ${FREE_MODEL_ID}`];
+}
+
+const HERMES_TOP_LEVEL = /^([A-Za-z0-9_"'][^:\s]*)\s*:(?:\s+(.*))?$/;
+
+// Split a YAML document (as lines) into top-level sections. A section
+// runs from its `key:` line until the next top-level key (or EOF);
+// blank and comment lines never end a section.
+function hermesSections(lines) {
+  const sections = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() === '' || l.startsWith('#') || /^\s/.test(l)) continue;
+    const m = l.match(HERMES_TOP_LEVEL);
+    if (m) sections.push({ key: m[1], start: i, inline: (m[2] ?? '').trim() });
+  }
+  for (let i = 0; i < sections.length; i++) {
+    sections[i].end = i + 1 < sections.length ? sections[i + 1].start : lines.length;
+  }
+  return sections;
+}
+
+function hermesChildIndent(lines, start, end) {
+  for (let i = start; i < end; i++) {
+    const l = lines[i];
+    if (l.trim() === '' || l.trim().startsWith('#')) continue;
+    const m = l.match(/^(\s+)\S/);
+    if (m) return m[1].length;
+  }
+  return 2;
+}
+
+// Locate the block of a child key (e.g. `nagiport:`) inside a section.
+// The block runs until the first non-blank line indented no deeper
+// than the key itself.
+function hermesChildBlock(lines, start, end, indent, key) {
+  const re = new RegExp(`^ {${indent}}${key}\\s*:`);
+  for (let i = start; i < end; i++) {
+    if (!re.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < end) {
+      const l = lines[j];
+      if (l.trim() === '') {
+        j++;
+        continue;
+      }
+      if (l.match(/^(\s*)/)[1].length <= indent) break;
+      j++;
+    }
+    return { start: i, end: j };
+  }
+  return null;
+}
+
+function hermesSectionHeader(lines, sec, name) {
+  if (sec.inline === '' || sec.inline === '{}' || sec.inline.startsWith('#')) {
+    if (sec.inline === '{}') lines[sec.start] = `${name}:`;
+    return;
+  }
+  throw new ConfigParseError(
+    `Hermes の config.yaml の ${name} が想定外の形式（1行形式）のため、自動編集できませんでした。手動で追記するか、ファイルを確認してください`,
+  );
+}
+
+// Point the top-level `model:` section at the Nagiport provider.
+// Only the provider / default keys are touched (Hermes also accepts
+// `model:` as the model-id key inside the section; that alias is
+// updated in place when present). Everything else is preserved.
+function mergeHermesModelSection(lines) {
+  const sec = hermesSections(lines).find((s) => s.key === 'model');
+  if (!sec) {
+    const out = [...lines];
+    while (out.length && out[out.length - 1].trim() === '') out.pop();
+    out.push('model:', ...buildHermesModelLines(), '');
+    return out;
+  }
+  hermesSectionHeader(lines, sec, 'model');
+  const indent = hermesChildIndent(lines, sec.start + 1, sec.end);
+  const pad = ' '.repeat(indent);
+  const findKey = (name) => {
+    const re = new RegExp(`^ {${indent}}${name}\\s*:`);
+    for (let i = sec.start + 1; i < sec.end; i++) {
+      if (re.test(lines[i])) return i;
+    }
+    return -1;
+  };
+  const inserts = [];
+  const provIdx = findKey('provider');
+  if (provIdx !== -1) lines[provIdx] = `${pad}provider: custom:${PROVIDER_ID}`;
+  else inserts.push(`${pad}provider: custom:${PROVIDER_ID}`);
+  const defIdx = findKey('default');
+  const aliasIdx = defIdx === -1 ? findKey('model') : -1;
+  if (defIdx !== -1) lines[defIdx] = `${pad}default: ${FREE_MODEL_ID}`;
+  else if (aliasIdx !== -1) lines[aliasIdx] = `${pad}model: ${FREE_MODEL_ID}`;
+  else inserts.push(`${pad}default: ${FREE_MODEL_ID}`);
+  if (inserts.length) lines.splice(sec.end, 0, ...inserts);
+  return lines;
+}
+
+// Merge the Nagiport named provider into the top-level `providers:`
+// dict, replacing a previous entry of ours and keeping every other
+// provider and section untouched.
+function mergeHermesProvidersSection(lines, { models, base }) {
+  const sec = hermesSections(lines).find((s) => s.key === 'providers');
+  if (!sec) {
+    const out = [...lines];
+    while (out.length && out[out.length - 1].trim() === '') out.pop();
+    out.push('providers:', ...buildHermesProviderLines({ models, base }), '');
+    return out;
+  }
+  hermesSectionHeader(lines, sec, 'providers');
+  const indent = hermesChildIndent(lines, sec.start + 1, sec.end);
+  const entry = buildHermesProviderLines({ models, base }, indent);
+  const block = hermesChildBlock(lines, sec.start + 1, sec.end, indent, PROVIDER_ID);
+  if (block) lines.splice(block.start, block.end - block.start, ...entry);
+  else lines.splice(sec.end, 0, ...entry);
+  return lines;
+}
+
+export function mergeHermesYaml(text, { models, base }) {
+  const lines = String(text ?? '')
+    .split('\n')
+    .map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  if (lines.every((l) => l.trim() === '')) {
+    return [
+      'model:',
+      ...buildHermesModelLines(),
+      'providers:',
+      ...buildHermesProviderLines({ models, base }),
+      '',
+    ].join('\n');
+  }
+  const withModel = mergeHermesModelSection([...lines]);
+  return mergeHermesProvidersSection(withModel, { models, base }).join('\n');
+}
+
+// Hermes's .env is dotenv format (`KEY=value`). Replace our key's
+// line when present, append it otherwise; other lines — including
+// comments and unrelated secrets — are preserved.
+export function mergeHermesEnv(text, apiKey) {
+  const line = `${HERMES_API_KEY_ENV}=${apiKey}`;
+  const lines = String(text ?? '')
+    .split('\n')
+    .map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l));
+  const idx = lines.findIndex((l) => new RegExp(`^${HERMES_API_KEY_ENV}\\s*=`).test(l));
+  if (idx !== -1) {
+    lines[idx] = line;
+    return lines.join('\n');
+  }
+  const out = [...lines];
+  while (out.length && out[out.length - 1].trim() === '') out.pop();
+  out.push(line, '');
+  return out.join('\n');
+}
+
+export function setupHermes({ apiKey, models, base, ...opts }) {
+  const configPath = hermesConfigPath(opts);
+  const config = loadTextFile(configPath);
+  const updating = config.exists && config.text.includes(base);
+  // Compute both merges before writing anything, so a config.yaml we
+  // cannot edit safely aborts the whole setup untouched.
+  const mergedConfig = mergeHermesYaml(config.text, { models, base });
+  const envPath = hermesEnvPath(opts);
+  const envFile = loadTextFile(envPath);
+  const mergedEnv = mergeHermesEnv(envFile.text, apiKey);
+
+  let configBackup = null;
+  if (config.exists) configBackup = backupConfig(configPath, backupNameFor('config.yaml'));
+  writeTextFile(configPath, mergedConfig, { existingMode: config.mode });
+
+  let envBackup = null;
+  if (envFile.exists) envBackup = backupConfig(envPath, backupNameFor('.env'));
+  writeTextFile(envPath, mergedEnv, { existingMode: envFile.mode });
+
+  return {
+    files: [
+      { path: configPath, backup: configBackup },
+      { path: envPath, backup: envBackup },
+    ],
+    updating,
+  };
+}
+
 // -------------------------------------------------------------- Registry
 
 // Human-facing "how to use it" lines printed after a successful
@@ -509,6 +761,13 @@ export function successInstructions(clientId) {
         '  aider   （デフォルトモデルとして無料モデルが設定されています）',
         `  他のモデルへは /model openai/<モデルID> で切り替えできます。`,
       ];
+    case 'hermes':
+      return [
+        '実行例:',
+        '  hermes   （既定モデルとして Nagiport の無料モデルが設定されています）',
+        `  セッション中は /model custom:nagiport:<モデルID> で他のモデルへ切り替えできます。`,
+        `API キーは Hermes の .env（${HERMES_API_KEY_ENV}）に保存しました。`,
+      ];
     default:
       return [];
   }
@@ -526,6 +785,8 @@ export function setupClient(clientId, args) {
       return setupZed(args);
     case 'aider':
       return setupAider(args);
+    case 'hermes':
+      return setupHermes(args);
     default:
       throw new Error(`unknown client: ${clientId}`);
   }
@@ -543,6 +804,8 @@ export function describeTarget(clientId, opts = {}) {
       return zedSettingsPath(opts);
     case 'aider':
       return aiderConfPath(opts);
+    case 'hermes':
+      return hermesConfigPath(opts);
     default:
       return '';
   }

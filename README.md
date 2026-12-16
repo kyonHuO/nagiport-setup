@@ -19,8 +19,10 @@ Windows / macOS / Linux に対応しています。
 | Goose | `~/.config/goose/custom_providers/nagiport.json`（Windows: `%APPDATA%\Block\goose\config\custom_providers\`） | `~/.config/goose/secrets.yaml`（同フォルダ） |
 | Zed | `~/.config/zed/settings.json`（Windows: `%APPDATA%\Zed\settings.json`） | ファイルには保存されません（下記参照） |
 | Aider | `~/.aider.conf.yml` と `~/.aider.model.metadata.json` | `.aider.conf.yml` の `openai-api-key` |
+| Hermes Agent | `~/.hermes/config.yaml`（Windows: `%LOCALAPPDATA%\hermes\config.yaml`、`HERMES_HOME` 指定時はそのフォルダ） | `~/.hermes/.env` の `NAGIPORT_API_KEY`（config.yaml には `key_env` 参照のみ） |
 
-- 対象クライアントは `--client <id>` で指定できます（id は `opencode` / `crush` / `continue` / `goose` / `zed` / `aider`）。省略すると、対話端末では選択メニューが出ます。非対話環境での既定は OpenCode です。
+- 対象クライアントは `--client <id>` で指定できます（id は `opencode` / `crush` / `continue` / `goose` / `zed` / `aider` / `hermes`）。省略すると、対話端末では選択メニューが出ます。非対話環境での既定は OpenCode です。
+- **Hermes Agent** は Hermes の仕様どおり、秘密情報は `.env` に置き、`config.yaml` には名前付きカスタムプロバイダ（`providers.nagiport`、`transport: chat_completions`）と `key_env: NAGIPORT_API_KEY` の参照だけを書き込みます。あわせて `model:` の既定も Nagiport の無料モデルに設定されます（`hermes model` ウィザードでカスタムエンドポイントを選んだ場合と同じ状態）。
 - **Zed のみ最後に1ステップ残ります。** Zed は API キーを設定ファイルから読みません（仕様）。モデル一覧と接続先は登録されるので、Zed の Settings → AI → LLM Providers で Nagiport を選んでキーを貼るか、Zed を起動するシェルで環境変数 `NAGIPORT_API_KEY` を設定してください。
 - **Goose** はキーを環境変数 `NAGIPORT_API_KEY` から読む設計のため、その名前で goose の `secrets.yaml`（goose 公式のフォールバック保存先）にも保存します。OS キーチェーンを使う環境で読み込まれない場合は、環境変数で指定してください。
 

@@ -39,6 +39,7 @@ export const CLIENTS = [
   { id: 'goose', label: 'Goose' },
   { id: 'zed', label: 'Zed' },
   { id: 'aider', label: 'Aider' },
+  { id: 'hermes', label: 'Hermes Agent' },
 ];
 const CLIENT_IDS = CLIENTS.map((c) => c.id);
 
