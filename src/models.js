@@ -32,6 +32,7 @@ export const FALLBACK_MODELS = [
   { id: 'glm-5.3-flash-uncensored', name: 'GLM 5.3 Flash Uncensored' },
   { id: 'qwen4-35b-a3b-uncensored', name: 'Qwen4 35B-A3B Uncensored' },
   { id: 'qwen4-35b-a3b-uncensored-free', name: 'Qwen4 35B-A3B Uncensored (Free)' },
+  { id: 'muse-ember-1.1', name: 'Muse Ember 1.1' },
 ];
 
 const DISPLAY_NAMES = new Map(FALLBACK_MODELS.map((m) => [m.id, m.name]));
@@ -55,12 +56,13 @@ export const MODEL_LIMITS = {
   'deepseek-v4.1-flash-1214': { context: 900_000, output: 65_536 },
   'deepseek-v4.1-flash-abliterated': { context: 1_048_576, output: 131_072 },
   'kimi-k3.1-pro': { context: 1_048_576, output: 65_536 },
-  'qwen3.8-27b-abliterated': { context: 524_288, output: 65_536 },
+  'qwen3.8-27b-abliterated': { context: 296_960, output: 65_536 },
   'glm-5.3-flash-abliterated': { context: 1_048_576, output: 131_072 },
   'minimax-m3.1-flash': { context: 1_048_576, output: 65_536 },
   'glm-5.3-flash-uncensored': { context: 262_144, output: 65_536 },
   'qwen4-35b-a3b-uncensored': { context: 524_288, output: 65_536 },
   'qwen4-35b-a3b-uncensored-free': { context: 262_144, output: 65_536 },
+  'muse-ember-1.1': { context: 1_048_576, output: 131_072 },
 };
 
 export function limitFor(id) {

@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildProviderDefinition, FALLBACK_MODELS, limitFor } from '../src/models.js';
 
-test('fallback list mirrors the live gateway lineup (10 models)', () => {
+test('fallback list mirrors the live gateway lineup (11 models)', () => {
   const ids = FALLBACK_MODELS.map((m) => m.id);
-  assert.equal(ids.length, 10);
+  assert.equal(ids.length, 11);
   assert.ok(ids.includes('deepseek-v4.1-flash-1214'));
   assert.ok(ids.includes('deepseek-v4.1-flash-abliterated'));
   assert.ok(ids.includes('qwen4-35b-a3b-uncensored-free'));

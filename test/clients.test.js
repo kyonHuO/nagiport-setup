@@ -41,7 +41,7 @@ test('crush provider definition matches the documented shape', () => {
   assert.equal(def.type, 'openai-compat');
   assert.equal(def.base_url, BASE);
   assert.equal(def.api_key, KEY);
-  assert.equal(def.models.length, 10);
+  assert.equal(def.models.length, 11);
   const free = def.models.find((m) => m.id === 'qwen4-35b-a3b-uncensored-free');
   assert.equal(free.context_window, 262_144);
   assert.equal(free.default_max_tokens, 65_536);
@@ -81,13 +81,13 @@ test('continue entries carry provider, apiBase, key, roles and limits', () => {
   assert.ok(text.includes(`apiKey: "${KEY}"`));
   assert.ok(text.includes('roles: [chat, edit, apply]'));
   assert.ok(text.includes('contextLength: 262144'));
-  assert.equal(lines.filter((l) => l.includes('apiBase:')).length, 10);
+  assert.equal(lines.filter((l) => l.includes('apiBase:')).length, 11);
 });
 
 test('continue merge: fresh file is a complete schema v1 config', () => {
   const merged = mergeContinueYaml('', args);
   assert.ok(merged.startsWith('name: Local Config\nversion: 1.0.0\nschema: v1\nmodels:\n'));
-  assert.equal(merged.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(merged.split(`apiBase: ${BASE}`).length - 1, 11);
 });
 
 test('continue merge: replaces our entries, keeps foreign models and sections', () => {
@@ -114,21 +114,21 @@ test('continue merge: replaces our entries, keeps foreign models and sections', 
   assert.ok(!merged.includes('old-model'), 'stale nagiport entry removed');
   assert.ok(!merged.includes('ngp_old_key'), 'old key gone');
   assert.ok(merged.includes('context:'), 'later section kept');
-  assert.equal(merged.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(merged.split(`apiBase: ${BASE}`).length - 1, 11);
   // Idempotent: merging again must not duplicate entries.
   const twice = mergeContinueYaml(merged, args);
-  assert.equal(twice.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(twice.split(`apiBase: ${BASE}`).length - 1, 11);
   assert.ok(twice.includes('model: gpt-5'));
 });
 
 test('continue merge: models: [] and missing models key', () => {
   const empty = mergeContinueYaml('name: X\nversion: 1.0.0\nschema: v1\nmodels: []\n', args);
   assert.ok(empty.includes('models:\n'));
-  assert.equal(empty.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(empty.split(`apiBase: ${BASE}`).length - 1, 11);
 
   const noModels = mergeContinueYaml('name: X\nversion: 1.0.0\nschema: v1\n', args);
   assert.ok(noModels.includes('\nmodels:\n'));
-  assert.equal(noModels.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(noModels.split(`apiBase: ${BASE}`).length - 1, 11);
 });
 
 test('continue merge: one-line flow models is refused, not corrupted', () => {
@@ -148,7 +148,7 @@ test('continue setup writes config.yaml under ~/.continue with a backup on re-ru
   assert.equal(second.updating, true);
   assert.ok(second.files[0].backup && fs.existsSync(second.files[0].backup));
   const text = fs.readFileSync(file, 'utf8');
-  assert.equal(text.split(`apiBase: ${BASE}`).length - 1, 10);
+  assert.equal(text.split(`apiBase: ${BASE}`).length - 1, 11);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -160,7 +160,7 @@ test('goose provider file matches the documented custom-provider shape', () => {
   assert.equal(def.engine, 'openai');
   assert.equal(def.api_key_env, 'NAGIPORT_API_KEY');
   assert.equal(def.base_url, `${BASE}/chat/completions`);
-  assert.equal(def.models.length, 10);
+  assert.equal(def.models.length, 11);
   assert.equal(def.models.find((m) => m.name === 'minimax-m3.1-flash').context_limit, 1_048_576);
 });
 
@@ -194,7 +194,7 @@ test('goose setup writes provider json and secrets.yaml', () => {
 test('zed provider block uses api_url and available_models with limits', () => {
   const def = buildZedProvider({ models: FALLBACK_MODELS, base: BASE });
   assert.equal(def.api_url, BASE);
-  assert.equal(def.available_models.length, 10);
+  assert.equal(def.available_models.length, 11);
   const free = def.available_models.find((m) => m.name === 'qwen4-35b-a3b-uncensored-free');
   assert.equal(free.max_tokens, 262_144);
   assert.equal(free.max_output_tokens, 65_536);
@@ -244,7 +244,7 @@ test('aider metadata reserves output room inside the combined ceiling', () => {
     litellm_provider: 'openai',
     mode: 'chat',
   });
-  assert.equal(Object.keys(meta).length, 10);
+  assert.equal(Object.keys(meta).length, 11);
 });
 
 test('aider setup writes conf and metadata in the home directory', () => {
@@ -254,7 +254,7 @@ test('aider setup writes conf and metadata in the home directory', () => {
   const conf = fs.readFileSync(path.join(home, '.aider.conf.yml'), 'utf8');
   assert.ok(conf.includes(`openai-api-key: "${KEY}"`));
   const meta = JSON.parse(fs.readFileSync(path.join(home, '.aider.model.metadata.json'), 'utf8'));
-  assert.equal(Object.keys(meta).length, 10);
+  assert.equal(Object.keys(meta).length, 11);
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -275,14 +275,14 @@ test('hermes paths honour HERMES_HOME, platform defaults and LOCALAPPDATA', () =
   );
 });
 
-test('hermes provider lines carry api, key_env, transport and 10 models with limits', () => {
+test('hermes provider lines carry api, key_env, transport and 11 models with limits', () => {
   const text = buildHermesProviderLines(args).join('\n');
   assert.ok(text.includes('nagiport:'));
   assert.ok(text.includes(`api: ${BASE}`));
   assert.ok(text.includes('key_env: NAGIPORT_API_KEY'));
   assert.ok(text.includes('transport: chat_completions'));
   assert.ok(text.includes('default_model: qwen4-35b-a3b-uncensored-free'));
-  assert.equal(text.split('context_length:').length - 1, 10);
+  assert.equal(text.split('context_length:').length - 1, 11);
   assert.ok(text.includes('context_length: 262144'));
   // The key itself must never land in config.yaml material.
   assert.ok(!text.includes(KEY));
