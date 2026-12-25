@@ -2,15 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildProviderDefinition, FALLBACK_MODELS, limitFor } from '../src/models.js';
 
-test('fallback list mirrors the live gateway lineup (11 models)', () => {
+test('fallback list mirrors the live gateway lineup (12 models)', () => {
   const ids = FALLBACK_MODELS.map((m) => m.id);
-  assert.equal(ids.length, 11);
+  assert.equal(ids.length, 12);
   assert.ok(ids.includes('deepseek-v4.1-flash-1214'));
   assert.ok(ids.includes('deepseek-v4.1-flash-abliterated'));
   assert.ok(ids.includes('qwen4-35b-a3b-uncensored-free'));
   // Wired into the gateway on 2026-12-16 (previously site-listed only).
   assert.ok(ids.includes('minimax-m3.1-flash'));
   assert.ok(ids.includes('glm-5.3-flash-uncensored'));
+  // Wired into the gateway on 2026-12-25.
+  assert.ok(ids.includes('kimi-k3.2-flash'));
 });
 
 test('every fallback model has a known limit', () => {
