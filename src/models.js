@@ -34,6 +34,8 @@ export const FALLBACK_MODELS = [
   { id: 'qwen4-35b-a3b-uncensored-free', name: 'Qwen4 35B-A3B Uncensored (Free)' },
   { id: 'muse-ember-1.1', name: 'Muse Ember 1.1' },
   { id: 'kimi-k3.2-flash', name: 'Kimi K3.2 Flash' },
+  { id: 'glm-5.4-abliterated', name: 'GLM 5.4 Abliterated' },
+  { id: 'glm-5.4', name: 'GLM 5.4' },
 ];
 
 const DISPLAY_NAMES = new Map(FALLBACK_MODELS.map((m) => [m.id, m.name]));
@@ -65,6 +67,8 @@ export const MODEL_LIMITS = {
   'qwen4-35b-a3b-uncensored-free': { context: 262_144, output: 65_536 },
   'muse-ember-1.1': { context: 1_048_576, output: 131_072 },
   'kimi-k3.2-flash': { context: 950_000, output: 32_000 },
+  'glm-5.4-abliterated': { context: 1_048_576, output: 131_072 },
+  'glm-5.4': { context: 1_048_576, output: 131_072 },
 };
 
 export function limitFor(id) {
