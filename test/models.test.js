@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildProviderDefinition, FALLBACK_MODELS, limitFor } from '../src/models.js';
 
-test('fallback list mirrors the live gateway lineup (14 models)', () => {
+test('fallback list mirrors the live gateway lineup (17 models)', () => {
   const ids = FALLBACK_MODELS.map((m) => m.id);
-  assert.equal(ids.length, 14);
+  assert.equal(ids.length, 17);
   assert.ok(ids.includes('deepseek-v4.1-flash-1214'));
   assert.ok(ids.includes('deepseek-v4.1-flash-abliterated'));
   assert.ok(ids.includes('qwen4-35b-a3b-uncensored-free'));
@@ -15,6 +15,9 @@ test('fallback list mirrors the live gateway lineup (14 models)', () => {
   assert.ok(ids.includes('kimi-k3.2-flash'));
   assert.ok(ids.includes('glm-5.4-abliterated'));
   assert.ok(ids.includes('glm-5.4'));
+  assert.ok(ids.includes('mistral-5-nano'));
+  assert.ok(ids.includes('mistral-5-nano-abliterated'));
+  assert.ok(ids.includes('mistral-5-flash'));
 });
 
 test('every fallback model has a known limit', () => {
@@ -29,6 +32,12 @@ test('every fallback model has a known limit', () => {
 test('GLM-5.4 limits follow the official Z.ai figures', () => {
   assert.deepEqual(limitFor('glm-5.4-abliterated'), { context: 1_048_576, output: 131_072 });
   assert.deepEqual(limitFor('glm-5.4'), { context: 1_048_576, output: 131_072 });
+});
+
+test('Mistral 5 limits follow the gateway metering configuration', () => {
+  assert.deepEqual(limitFor('mistral-5-nano'), { context: 1_048_576, output: 131_072 });
+  assert.deepEqual(limitFor('mistral-5-nano-abliterated'), { context: 1_048_576, output: 131_072 });
+  assert.deepEqual(limitFor('mistral-5-flash'), { context: 1_048_576, output: 131_072 });
 });
 
 test('free model limit is the standard 262,144 combined ceiling', () => {
