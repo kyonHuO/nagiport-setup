@@ -20,6 +20,7 @@ import {
 } from './models.js';
 import { describeTarget, setupClient, successInstructions } from './clients.js';
 import { checkConnection } from './check.js';
+import { findExistingKey, openBrowser, pollForApiKey, requestDeviceCode } from './device.js';
 import { promptHidden, promptLine, PromptAbortedError } from './prompt.js';
 
 const SCHEMA_URL = 'https://opencode.ai/config.json';
@@ -64,6 +65,13 @@ function printUsage(out) {
       '',
       '環境変数:',
       '  NAGIPORT_API_KEY  指定するとキー入力を省略します（自動化用）',
+      '  NAGIPORT_NO_BROWSER  指定するとブラウザを自動で開きません',
+      '',
+      'キー取得の流れ:',
+      '  保存済みのキーがあれば検証して再利用します。無ければブラウザが',
+      '  開き、Nagiport にログインして承認すると新しいキーが自動発行され、',
+      '  設定に直接書き込まれます（環境変数の設定は不要です）。',
+      '  ブラウザ連携が使えない場合はキーの手入力に切り替わります。',
       '',
       '行うこと:',
       '  選択したクライアントの設定に Nagiport を追加/更新します。',
@@ -154,26 +162,93 @@ async function chooseClient(io, out) {
   return null;
 }
 
-// Acquire the API key: NAGIPORT_API_KEY env wins, else hidden prompt.
-// Returns { apiKey } or { exitCode }.
-async function acquireKey(io, env, errOut) {
-  let apiKey = typeof env.NAGIPORT_API_KEY === 'string' ? env.NAGIPORT_API_KEY.trim() : '';
-  if (!apiKey) {
-    try {
-      apiKey = await promptHidden('Nagiport API キーを入力してください（入力は表示されません）: ', io.promptIO ?? {});
-    } catch (e) {
-      if (e instanceof PromptAbortedError) {
-        errOut.write('中止しました。設定ファイルは変更していません。\n');
-        return { exitCode: 130 };
-      }
-      throw e;
+// Browser device flow: ask the gateway for a code pair, send the
+// user to the approval page, and poll until a fresh key is issued.
+// Returns { apiKey, source: 'device' } on success, {} to fall back
+// to manual entry.
+async function tryDeviceFlow(io, env, base, out) {
+  const started = await requestDeviceCode({ base });
+  if (!started.ok) {
+    out.write('ブラウザ連携を開始できませんでした。API キーの手入力に切り替えます。\n\n');
+    return {};
+  }
+  out.write('ブラウザで Nagiport にログインして、この接続を承認してください。\n');
+  out.write(`  承認ページ: ${started.verificationUrlComplete}\n`);
+  out.write(`  確認コード: ${started.userCode}\n`);
+  if (typeof env.NAGIPORT_NO_BROWSER === 'string' && env.NAGIPORT_NO_BROWSER !== '') {
+    out.write('（NAGIPORT_NO_BROWSER が設定されているため、ブラウザは自動で開きません）\n');
+  } else if (openBrowser(started.verificationUrlComplete)) {
+    out.write('ブラウザを開きました。\n');
+  } else {
+    out.write('ブラウザを自動で開けませんでした。上の URL を開いてください。\n');
+  }
+  out.write('承認を待っています...（中止する場合は Ctrl+C）\n');
+  const polled = await pollForApiKey({
+    base,
+    deviceCode: started.deviceCode,
+    intervalSec: started.interval,
+    expiresInSec: started.expiresIn,
+  });
+  if (polled.ok) {
+    out.write('承認されました。新しい API キーを発行しました。\n\n');
+    return { apiKey: polled.apiKey, source: 'device' };
+  }
+  if (polled.reason === 'denied') {
+    out.write('承認されませんでした。API キーの手入力に切り替えます。\n\n');
+  } else if (polled.reason === 'expired' || polled.reason === 'timeout') {
+    out.write('承認の制限時間を過ぎました。API キーの手入力に切り替えます。\n\n');
+  } else {
+    out.write('ブラウザ連携を完了できませんでした。API キーの手入力に切り替えます。\n\n');
+  }
+  return {};
+}
+
+// Acquire the API key, in order:
+//   1. NAGIPORT_API_KEY env (automation),
+//   2. a key already stored in the client's config, validated
+//      against the gateway and reused when it still works,
+//   3. browser device flow (interactive terminals only) — the
+//      server issues a fresh key on approval,
+//   4. hidden manual prompt (fallback, e.g. headless shells).
+// Returns { apiKey, source } or { exitCode }.
+async function acquireKey(io, env, errOut, { clientId, base }) {
+  const out = io.out ?? process.stdout;
+  const envKey = typeof env.NAGIPORT_API_KEY === 'string' ? env.NAGIPORT_API_KEY.trim() : '';
+  if (envKey) {
+    return { apiKey: envKey, source: 'env' };
+  }
+
+  const existingKey = findExistingKey(clientId, { env });
+  if (existingKey) {
+    const validated = await fetchModels(existingKey, { base });
+    if (validated.ok) {
+      out.write('保存済みの API キーが見つかりました。そのまま使います。\n\n');
+      return { apiKey: existingKey, source: 'existing' };
     }
+    out.write('保存済みの API キーが使えなくなっているため、新しく取得します。\n\n');
+  }
+
+  const input = (io.promptIO ?? {}).input ?? process.stdin;
+  if (input.isTTY) {
+    const viaDevice = await tryDeviceFlow(io, env, base, out);
+    if (viaDevice.apiKey) return viaDevice;
+  }
+
+  let apiKey;
+  try {
+    apiKey = await promptHidden('Nagiport API キーを入力してください（入力は表示されません）: ', io.promptIO ?? {});
+  } catch (e) {
+    if (e instanceof PromptAbortedError) {
+      errOut.write('中止しました。設定ファイルは変更していません。\n');
+      return { exitCode: 130 };
+    }
+    throw e;
   }
   if (!apiKey) {
     errOut.write('エラー: API キーが空です。設定ファイルは変更していません。\n');
     return { exitCode: 1 };
   }
-  return { apiKey };
+  return { apiKey, source: 'manual' };
 }
 
 async function fetchModelList(apiKey, base) {
@@ -216,7 +291,7 @@ async function runOpenCode(io, out, errOut, env) {
     out.write('既存の Nagiport 設定が見つかりました。API キーとモデル一覧を更新します。\n\n');
   }
 
-  const key = await acquireKey(io, env, errOut);
+  const key = await acquireKey(io, env, errOut, { clientId: 'opencode', base });
   if (!key.apiKey) return key.exitCode;
 
   const { models, source } = await fetchModelList(key.apiKey, base);
@@ -257,7 +332,7 @@ async function runGenericClient(clientId, io, out, errOut, env) {
   out.write(`設定先: ${target}\n`);
   out.write(`接続先: ${base}\n\n`);
 
-  const key = await acquireKey(io, env, errOut);
+  const key = await acquireKey(io, env, errOut, { clientId, base });
   if (!key.apiKey) return key.exitCode;
 
   const { models, source } = await fetchModelList(key.apiKey, base);
@@ -285,6 +360,13 @@ async function runGenericClient(clientId, io, out, errOut, env) {
   if (checkCode !== 0) return checkCode;
 
   out.write('\n接続OK：無料モデル Qwen4 が使えます。\n\n');
+  if (clientId === 'zed' && key.source === 'device') {
+    // Zed never stores the key in its settings (env var / keychain
+    // only), so the freshly issued key has to be shown once here —
+    // it is not recoverable later.
+    out.write('発行した API キー（Zed は設定にキーを保存しないため、この値を控えてください）:\n');
+    out.write(`  ${key.apiKey}\n\n`);
+  }
   for (const line of successInstructions(clientId)) {
     out.write(`${line}\n`);
   }
